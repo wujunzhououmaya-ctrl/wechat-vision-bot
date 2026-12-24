@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WeChat Vision Bot · 个人微信实时截屏全自动聊天工具</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">W</div>
+      <div>
+        <div class="brand-title">WeChat Vision Bot</div>
+        <div class="brand-sub">个人微信 · 实时截屏视觉读屏 + AI 全自动聊天</div>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div id="statusPill" class="status-pill idle">
+        <span class="dot"></span>
+        <span id="statusText">初始化中...</span>
+      </div>
+
+      <label class="mode-switch" title="演练模式仅截屏识别并生成回复草稿，绝不移动鼠标或向真实好友发送消息">
+        <input type="checkbox" id="dryRunToggle" checked />
+        <span class="pill-label" id="dryRunLabel">演练模式（只看不发）</span>
+      </label>
+
+      <button id="masterToggleBtn" class="btn btn-primary">开启自动托管</button>
+      <button id="emergencyStopBtn" class="btn btn-danger" title="立即关闭托管并切回演练模式（或将鼠标甩到屏幕左上角触发熔断）">紧急停止</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar">
+      <button class="nav-item active" data-tab="screen">📺 实时看屏与校准</button>
+      <button class="nav-item" data-tab="simulator">🧪 仿真测试台</button>
+      <button class="nav-item" data-tab="models">🧠 视觉/对话模型与规则</button>
+      <button class="nav-item" data-tab="contacts">👥 联系人与人设</button>
+      <button class="nav-item" data-tab="knowledge">📚 本地知识库</button>
+      <button class="nav-item" data-tab="safety">🛡️ 风控与定时发送</button>
+
+      <div class="sidebar-footer">
+        <div class="mini-stat"><span>今日收到</span><strong id="statIncoming">0</strong></div>
+        <div class="mini-stat"><span>自动回复</span><strong id="statReplied">0</strong></div>
+        <div class="mini-stat"><span>演练草稿</span><strong id="statDry">0</strong></div>
+        <div class="mini-stat"><span>视觉调用</span><strong id="statVision">0</strong></div>
+        <div class="failsafe-tip">💡 安全熔断：运行中将鼠标甩到屏幕<b>左上角 (0,0)</b> 将立刻中止一切键鼠操作。</div>
+      </div>
+    </nav>
+
+    <main class="content">
+      <!-- TAB 1: 实时看屏与区域校准 -->
+      <section class="tab-panel active" id="tab-screen">
+        <div class="panel-header">
+          <div>
+            <h2>实时截屏监控 & 可视化区域校准</h2>
+            <p class="muted">无需微信 CLI / MCP / 注入：直接实时捕获电脑版微信窗口，本地零成本检测红点与变化，按需调用视觉模型读屏回复。</p>
+          </div>
+          <div class="btn-group">
+            <select id="sourceModeSelect" class="select">
+              <option value="wechat_uia">⚡ 微信无障碍 UIA 直读（方案四：无需截屏）</option>
+              <option value="wechat_window">📺 真实微信截屏 (WeChat.exe 3.9 / Weixin.exe)</option>
+              <option value="simulator">🧪 内置仿真微信（零风险练手）</option>
+              <option value="custom_region">📐 自定义屏幕坐标区域（如 scrcpy 投屏）</option>
+            </select>
+            <button id="refreshEnvBtn" class="btn btn-ghost">检测微信/控件树</button>
+            <button id="refreshFrameBtn" class="btn btn-ghost">刷新状态</button>
+            <button id="inspectOnceBtn" class="btn btn-accent">立即读取并 AI 试回复</button>
+          </div>
+        </div>
+
+        <div id="envBanner" class="banner info">正在检测本机微信客户端状态...</div>
+
+        <div class="grid-screen">
+          <!-- Live Screen Viewer + Calibration Canvas -->
+          <div class="card">
+            <div class="card-head">
+              <h3>实时微信画面</h3>
+              <div class="inline-controls">
+                <label class="chk"><input type="checkbox" id="autoRefreshPreview" checked /> 自动刷新</label>
+                <label class="chk"><input type="checkbox" id="showOverlayToggle" checked /> 显示识别框</label>
+                <span class="badge" id="diffBadge">Δ=0.0</span>
+                <span class="badge ok" id="latencyBadge">⚡ 截屏: 0ms · 响应: -</span>
+                <span class="badge warn" id="unreadBadge">未读红点: 0</span>
+              </div>
+            </div>
+
+            <div class="calibration-bar">
+              <span class="cal-label">点击后在下方画面上拖拽/点选校准：</span>
+              <button class="btn btn-xs" data-cal="session_list">框选会话列表</button>
+              <button class="btn btn-xs" data-cal="chat_header">框选标题栏</button>
+              <button class="btn btn-xs" data-cal="chat_messages">框选消息区</button>
+              <button class="btn btn-xs" data-cal="input_box">点选输入框</button>
+              <button class="btn btn-xs" data-cal="search_box">点选搜索框</button>
+              <button class="btn btn-xs btn-ghost" id="applyPreset4x">恢复 4.x 预设</button>
+              <button class="btn btn-xs btn-ghost" id="applyPreset39">恢复 3.9 预设</button>
+            </div>
+            <div id="calHint" class="cal-hint hidden"></div>
+
+            <div class="screen-stage" id="screenStage">
+              <img id="screenPreviewImg" alt="实时微信截屏" draggable="false" />
+              <div id="dragRect" class="drag-rect hidden"></div>
+              <div id="screenErrorOverlay" class="screen-error hidden"></div>
+            </div>
+
+            <div id="customRegionRow" class="custom-region-row hidden">
+              <span>自定义截屏区域 [左, 上, 右, 下]：</span>
+              <input type="number" id="regLeft" class="input-sm" />
+              <input type="number" id="regTop" class="input-sm" />
+              <input type="number" id="regRight" class="input-sm" />
+              <input type="number" id="regBottom" class="input-sm" />
+              <button id="saveCustomRegionBtn" class="btn btn-xs btn-primary">应用区域</button>
+            </div>
+          </div>
+
+          <!-- Right Column: Latest Vision Parse + Live Logs -->
+          <div class="stack">
+            <div class="card">
+              <div class="card-head">
+                <h3>最近一次视觉读屏结果</h3>
+                <span class="muted small" id="visionParserMode">-</span>
+              </div>
+              <div id="visionResultBox" class="vision-box">
+                <p class="muted">点击上方「立即截屏并 AI 识别」或开启自动托管后，这里会展示从微信截图中解析出的联系人、左右气泡归属与 AI 回复草稿。</p>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>实时消息与运行日志</h3>
+                <button id="refreshLogsBtn" class="btn btn-xs btn-ghost">刷新</button>
+              </div>
+              <div id="liveFeedList" class="feed-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: 仿真测试台 -->
+      <section class="tab-panel" id="tab-simulator">
+        <div class="panel-header">
+          <div>
+            <h2>内置仿真微信测试台（零风险验证全流程）</h2>
+            <p class="muted">无需打开真实微信、不怕误发消息给好友。可注入私聊/群聊消息与未读红点，验证红点检测、规则、知识库检索与 AI 回复效果。</p>
+          </div>
+          <button id="switchToSimBtn" class="btn btn-primary">切换到仿真微信源</button>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3>模拟好友发来微信消息</h3>
+            <div class="form-grid">
+              <label>会话名称（好友备注或群名）
+                <input type="text" id="simChatName" value="文件传输助手" class="input" />
+              </label>
+              <label>发送人昵称
+                <input type="text" id="simSender" value="文件传输助手" class="input" />
+              </label>
+              <label>消息内容
+                <textarea id="simContent" rows="3" class="input" placeholder="例如：在吗？今晚有空一起吃饭吗？">在吗？帮我测一下实时截屏自动回复！</textarea>
+              </label>
+              <div class="inline-controls">
+                <label class="chk"><input type="checkbox" id="simIsGroup" /> 群聊场景</label>
+                <label class="chk"><input type="checkbox" id="simAsUnread" /> 在后台生成未读红点（不切入窗口）</label>
+              </div>
+              <div class="btn-group">
+                <button id="simSendOnlyBtn" class="btn btn-ghost">仅写入仿真画面（交由轮询捕获）</button>
+                <button id="simSendAndReplyBtn" class="btn btn-primary">写入并立即触发 AI 回复</button>
+              </div>
+            </div>
+
+            <div id="simResultBox" class="result-pre hidden"></div>
+          </div>
+
+          <div class="card">
+            <h3>向当前/指定微信窗口手动发一条测试消息</h3>
+            <p class="muted small">开启「真实自动发送」后，可用来验证输入框校准位置与中文剪贴板粘贴是否准确；演练模式下仅记录草稿。</p>
+            <div class="form-grid">
+              <label>目标会话名称
+                <input type="text" id="manualChatName" value="文件传输助手" class="input" />
+              </label>
+              <label>测试发送内容
+                <textarea id="manualMessage" rows="3" class="input">这是一条来自 WeChat Vision Bot 的自动发送校准测试。</textarea>
+              </label>
+              <label class="chk"><input type="checkbox" id="manualUseSearch" /> 先通过左上角搜索框自动搜索并打开该联系人</label>
+              <button id="manualSendBtn" class="btn btn-accent">发送测试消息</button>
+            </div>
+            <div id="manualResultBox" class="result-pre hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: 模型与规则 -->
+      <section class="tab-panel" id="tab-models">
+        <div class="panel-header">
+          <div>
+            <h2>视觉读屏模型、对话大脑与快捷规则</h2>
+            <p class="muted">全部采用通用 OpenAI 兼容格式，API Key 仅保存在本机 <code>data/config.json</code>。</p>
+          </div>
+          <button id="saveModelsBtn" class="btn btn-primary">保存模型配置</button>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>1. 视觉读屏模型（必填，用于看懂微信截图）</h3>
+              <button id="testVisionBtn" class="btn btn-xs btn-accent">测试视觉连通性</button>
+            </div>
+            <div class="form-grid">
+              <label>服务商预设
+                <select id="visionPreset" class="select"></select>
+              </label>
+              <div id="visionPresetNote" class="muted small"></div>
+              <label>API Base URL
+                <input type="text" id="visionBaseUrl" class="input" />
+              </label>
+              <label>模型名称 (Model)
+                <input type="text" id="visionModel" class="input" />
+              </label>
+              <label>API Key（本地 Ollama 可留空）
+                <input type="password" id="visionApiKey" class="input" placeholder="sk-..." />
+              </label>
+              <div class="row-2">
+                <label>温度 (Temperature)
+                  <input type="number" step="0.05" min="0" max="2" id="visionTemp" class="input" />
+                </label>
+                <label>截图压缩最大宽度 (px，建议 720~768 最快)
+                  <input type="number" step="32" min="480" max="2048" id="visionMaxWidth" class="input" />
+                </label>
+              </div>
+              <label class="chk">
+                <input type="checkbox" id="singlePassVisionReply" />
+                ⚡ 开启「单次视觉直出回复」（1 次 API 调用同时看屏 + 生成回复，反应速度翻倍！）
+              </label>
+              <div id="visionTestResult" class="muted small"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>2. 独立文本对话模型（可选，如 DeepSeek）</h3>
+              <button id="testChatBtn" class="btn btn-xs btn-accent">测试对话连通性</button>
+            </div>
+            <div class="form-grid">
+              <label class="chk">
+                <input type="checkbox" id="useSeparateChat" />
+                启用双模型分离（视觉模型负责读屏，下方纯文本模型负责生成高情商回复）
+              </label>
+              <div id="separateChatFields">
+                <label>对话服务商预设
+                  <select id="chatPreset" class="select"></select>
+                </label>
+                <div id="chatPresetNote" class="muted small"></div>
+                <label>API Base URL
+                  <input type="text" id="chatBaseUrl" class="input" />
+                </label>
+                <label>模型名称 (Model)
+                  <input type="text" id="chatModel" class="input" />
+                </label>
+                <label>API Key
+                  <input type="password" id="chatApiKey" class="input" placeholder="sk-..." />
+                </label>
+              </div>
+              <div id="chatTestResult" class="muted small"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt">
+          <h3>3. 全局聊天人设与记忆</h3>
+          <div class="form-grid">
+            <label>全局系统提示词 (System Prompt)
+              <textarea id="globalSystemPrompt" rows="4" class="input"></textarea>
+            </label>
+            <div class="row-3">
+              <label>我的微信昵称（逗号分隔，用于群聊 @ 识别）
+                <input type="text" id="myNicknames" class="input" placeholder="例如：张三,Alex" />
+              </label>
+              <label>多轮记忆保留条数
+                <input type="number" min="2" max="60" id="historyTurns" class="input" />
+              </label>
+              <label class="chk" style="margin-top:26px;">
+                <input type="checkbox" id="enableKnowledgeRag" /> 启用本地知识库检索 (RAG)
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt">
+          <div class="card-head">
+            <h3>4. 零延迟关键词快捷规则（优先于大模型触发）</h3>
+          </div>
+          <div class="inline-form">
+            <input type="text" id="ruleName" class="input" placeholder="规则名（如：自动发地址）" />
+            <select id="ruleMatchType" class="select">
+              <option value="contains">包含关键词</option>
+              <option value="exact">完全相等</option>
+              <option value="regex">正则表达式</option>
+            </select>
+            <input type="text" id="rulePattern" class="input" placeholder="触发词（如：地址）" />
+            <input type="text" id="ruleReply" class="input" placeholder="固定回复（可用 {sender}）" />
+            <button id="addRuleBtn" class="btn btn-primary">添加规则</button>
+          </div>
+          <table class="table mt-sm">
+            <thead><tr><th>名称</th><th>方式</th><th>匹配词</th><th>回复内容</th><th>操作</th></tr></thead>
+            <tbody id="rulesTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 4: 联系人与人设 -->
+      <section class="tab-panel" id="tab-contacts">
+        <div class="panel-header">
+          <div>
+            <h2>访问名单与分联系人专属人设</h2>
+            <p class="muted">默认采用最安全的「仅白名单生效」模式，避免自动误回复老板、同事或长辈。</p>
+          </div>
+          <button id="saveAccessBtn" class="btn btn-primary">保存名单配置</button>
+        </div>
+
+        <div class="card">
+          <h3>访问控制策略</h3>
+          <div class="form-grid">
+            <div class="inline-controls">
+              <label class="chk"><input type="radio" name="accessMode" value="whitelist" /> 仅回复白名单（推荐最安全）</label>
+              <label class="chk"><input type="radio" name="accessMode" value="blacklist" /> 排除黑名单（其余自动回复）</label>
+              <label class="chk"><input type="radio" name="accessMode" value="all" /> 全部回复（高风险，请谨慎）</label>
+            </div>
+            <div class="row-2">
+              <label>白名单（每行一个好友备注或群聊名称，需与微信顶部标题一致）
+                <textarea id="whitelistInput" rows="4" class="input"></textarea>
+              </label>
+              <label>黑名单（每行一个，绝对不自动回复的对象）
+                <textarea id="blacklistInput" rows="4" class="input"></textarea>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt">
+          <h3>分联系人 / 群聊专属人设与记忆管理</h3>
+          <div class="form-grid">
+            <div class="row-3">
+              <label>微信标题名称（备注/群名）
+                <input type="text" id="contactChatName" class="input" placeholder="例如：女朋友 / 研发交流群" />
+              </label>
+              <label>备注说明
+                <input type="text" id="contactNotes" class="input" placeholder="背景信息，例如：老同学，喜欢幽默风格" />
+              </label>
+              <label class="chk" style="margin-top:26px;">
+                <input type="checkbox" id="contactIsGroup" /> 这是微信群聊
+              </label>
+            </div>
+            <label>专属人设 Prompt（留空则沿用全局人设）
+              <textarea id="contactPersona" rows="2" class="input" placeholder="例如：语气更温柔体贴，称呼对方为宝，回复简短暖心"></textarea>
+            </label>
+            <div>
+              <button id="saveContactBtn" class="btn btn-primary">添加 / 更新专属人设</button>
+            </div>
+          </div>
+
+          <table class="table mt-sm">
+            <thead><tr><th>会话名称</th><th>类型</th><th>专属人设</th><th>托管状态</th><th>操作</th></tr></thead>
+            <tbody id="contactsTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 5: 本地知识库 -->
+      <section class="tab-panel" id="tab-knowledge">
+        <div class="panel-header">
+          <div>
+            <h2>本地知识库（零联网中文 RAG）</h2>
+            <p class="muted">把常见问题 FAQ、产品报价、个人行程或话术资料存入这里，聊天时自动检索最相关片段喂给 AI。</p>
+          </div>
+          <label class="btn btn-ghost">
+            导入 .txt / .md 文件
+            <input type="file" id="kbFileInput" accept=".txt,.md,.markdown" hidden />
+          </label>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3>新增知识条目</h3>
+            <div class="form-grid">
+              <label>标题
+                <input type="text" id="kbTitle" class="input" placeholder="例如：我的作息与联系方式 / 产品售后政策" />
+              </label>
+              <label>标签（可选）
+                <input type="text" id="kbTags" class="input" placeholder="例如：FAQ, 价格, 个人资料" />
+              </label>
+              <label>知识内容
+                <textarea id="kbContent" rows="6" class="input" placeholder="粘贴文字内容，支持按空行自动分段检索..."></textarea>
+              </label>
+              <button id="addKbBtn" class="btn btn-primary">保存到知识库</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>实时检索效果测试</h3>
+            <div class="inline-form">
+              <input type="text" id="kbSearchQuery" class="input" placeholder="输入一句模拟提问，看看会命中哪条知识..." />
+              <button id="kbSearchBtn" class="btn btn-accent">测试检索</button>
+            </div>
+            <div id="kbSearchResults" class="mt-sm"></div>
+          </div>
+        </div>
+
+        <div class="card mt">
+          <h3>已有知识条目</h3>
+          <table class="table">
+            <thead><tr><th>标题</th><th>标签</th><th>内容摘要</th><th>操作</th></tr></thead>
+            <tbody id="kbTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 6: 风控与定时发送 -->
+      <section class="tab-panel" id="tab-safety">
+        <div class="panel-header">
+          <div>
+            <h2>防风控护栏、极速档位与定时主动发送</h2>
+            <p class="muted">一键切换极速秒回或谨慎防风控，合理设置防抖、延迟与频率上限。</p>
+          </div>
+          <div class="btn-group">
+            <button id="speedTurboBtn" class="btn btn-accent">⚡ 极速秒回档</button>
+            <button id="speedBalancedBtn" class="btn btn-ghost">⚖️ 均衡快速档</button>
+            <button id="speedCautiousBtn" class="btn btn-ghost">🐢 谨慎防风控</button>
+            <button id="saveSafetyBtn" class="btn btn-primary">保存全部风控参数</button>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3>拟人节奏与防风控限流</h3>
+            <div class="form-grid">
+              <div class="row-2">
+                <label>连发消息合并防抖 (秒)
+                  <input type="number" step="0.5" min="0" max="20" id="debounceSec" class="input" />
+                </label>
+                <label>截屏检测周期 (秒，闲置 0 Token)
+                  <input type="number" step="0.2" min="0.3" max="15" id="pollIntervalSec" class="input" />
+                </label>
+              </div>
+              <div class="row-2">
+                <label>拟人随机最小延迟 (秒)
+                  <input type="number" step="0.2" min="0" max="30" id="minDelaySec" class="input" />
+                </label>
+                <label>拟人随机最大延迟 (秒)
+                  <input type="number" step="0.2" min="0" max="60" id="maxDelaySec" class="input" />
+                </label>
+              </div>
+              <div class="row-2">
+                <label>单聊每分钟上限 (条)
+                  <input type="number" min="1" max="30" id="maxPerMin" class="input" />
+                </label>
+                <label>全局每日总上限 (条)
+                  <input type="number" min="1" max="5000" id="maxPerDay" class="input" />
+                </label>
+              </div>
+              <div class="row-2">
+                <label>人工接管后自动暂停 (分钟)
+                  <input type="number" min="0" max="240" id="takeoverMin" class="input" />
+                </label>
+                <label>键鼠礼让空闲秒数 (操作电脑时不抢鼠标)
+                  <input type="number" step="0.5" min="0" max="60" id="userIdleGuardSec" class="input" />
+                </label>
+              </div>
+              <label>敏感拦截词（逗号分隔，命中即跳过回复并转人工）
+                <input type="text" id="blockedKeywords" class="input" />
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>截屏灵敏度、群聊触发与免打扰</h3>
+            <div class="form-grid">
+              <div class="row-2">
+                <label>画面变化阈值 Δ (越小越灵敏)
+                  <input type="number" step="0.2" min="0.2" max="40" id="diffThreshold" class="input" />
+                </label>
+                <label>微信发送快捷键
+                  <select id="sendHotkey" class="select">
+                    <option value="enter">Enter 发送（默认）</option>
+                    <option value="ctrl_enter">Ctrl + Enter 发送</option>
+                  </select>
+                </label>
+              </div>
+              <label class="chk"><input type="checkbox" id="autoClickUnread" /> 自动点击左侧未读红点切换会话（仅在关闭演练模式时生效）</label>
+              <label class="chk"><input type="checkbox" id="splitLongReply" /> 将较长回复拆分成 2~3 个自然短气泡分开发送</label>
+              <label class="chk"><input type="checkbox" id="groupRequireMention" /> 群聊默认仅在被 @我 或命中关键词时回复</label>
+              <label>群聊触发关键词（逗号分隔）
+                <input type="text" id="groupTriggerKeywords" class="input" />
+              </label>
+              <label class="chk"><input type="checkbox" id="cornerFailsafe" /> 开启鼠标移至屏幕左上角 (0,0) 紧急熔断</label>
+              <label class="chk"><input type="checkbox" id="quietHoursEnabled" /> 开启夜间免打扰时段</label>
+              <div class="row-2">
+                <label>免打扰开始
+                  <input type="time" id="quietStart" class="input" />
+                </label>
+                <label>免打扰结束
+                  <input type="time" id="quietEnd" class="input" />
+                </label>
+              </div>
+              <hr style="border:none;border-top:1px solid var(--border);margin:6px 0;" />
+              <label class="chk"><input type="checkbox" id="proactiveEnabled" /> 🔥 开启「群聊持续主动发言 / 暖场模式」</label>
+              <div class="row-3">
+                <label>目标群名
+                  <input type="text" id="proactiveTarget" class="input" placeholder="例如：文件传输助手 / 好友群" />
+                </label>
+                <label>发言间隔 (秒)
+                  <input type="number" min="12" max="3600" id="proactiveInterval" class="input" />
+                </label>
+                <label>无人回复最多连发 (条)
+                  <input type="number" min="1" max="50" id="proactiveMaxConsec" class="input" />
+                </label>
+              </div>
+              <label>主动发言引导提示词
+                <textarea id="proactivePrompt" rows="2" class="input"></textarea>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt">
+          <h3>每日定时主动发送任务</h3>
+          <div class="inline-form">
+            <input type="text" id="schedName" class="input" placeholder="任务名（如：早安问候）" />
+            <input type="text" id="schedChat" class="input" placeholder="目标好友备注或群名" />
+            <input type="time" id="schedTime" class="input" value="08:30" />
+            <input type="text" id="schedMsg" class="input" placeholder="发送内容" />
+            <label class="chk"><input type="checkbox" id="schedAiRewrite" /> AI 润色</label>
+            <button id="addSchedBtn" class="btn btn-primary">添加定时</button>
+          </div>
+          <table class="table mt-sm">
+            <thead><tr><th>名称</th><th>目标会话</th><th>时间</th><th>消息内容</th><th>上次发送</th><th>操作</th></tr></thead>
+            <tbody id="schedTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

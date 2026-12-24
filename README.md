@@ -1,2 +1,114 @@
-# wechat-vision-bot
-Windows personal WeChat AI auto-chat tool powered by real-time BitBlt screen capture, local Ollama / OpenAI-compatible Vision LLMs, optional UIA mode, CJK RAG, and a visual calibration Web console.
+# WeChat Vision Bot · 个人微信实时截屏 & 无障碍极速全自动 AI 聊天工具
+
+面向 **Windows 个人微信号**（兼容微信 PC **4.x `Weixin.exe`** 及 **3.9.x `WeChat.exe`**）的本地化全自动 AI 聊天助手。  
+不注入内存、不改协议、不依赖微信 CLI/MCP：通过 **Win32 BitBlt 实时极速截屏 + 纯 NumPy 零成本变化/未读红点检测 + 单次多模态视觉直出回复（支持本地免费 Ollama GPU 与任意云端视觉 API）+ 安全键鼠投递**，同时可选 **Windows 原生无障碍 UIA 直读模式**与**内置仿真微信测试台**。
+
+---
+
+## 核心特性
+
+### 1. 极速低延迟架构
+- **Win32 BitBlt 毫秒级截屏**：DPI 感知（100%/125%/150%/200% 高分屏坐标 1:1 精准对齐），单帧抓取仅需 ~5–12ms。
+- **0 Token 闲置检测**：纯 NumPy 每 `0.25s~0.35s` 检测消息区显著像素变化与左侧未读红点（~1.8ms/帧），无人发消息时 **0 API 调用**。
+- **单次视觉直出模式（提速 50%+）**：1 次视觉大模型请求同时解析微信截图（联系人/群名、气泡归属、最新消息）并直接生成自然口语回复；支持 HTTP 长连接复用池与 480px 清晰紧凑裁剪。
+- **双像素防误判硬校验**：结合最左/最右头像边缘与绿色气泡像素判定，防止 7B 本地小模型左右误判，文字、图片、表情包均可精准区分我方/对方，并内置动图防抖上限防卡死。
+
+### 2. 灵活的大脑与零 Key 本地运行
+- **本地免费 GPU 视觉模型（推荐）**：直接对接本地 **Ollama（如 `qwen2.5vl:7b`）**，无需任何 API Key，截图完全不出本机，在 RTX 显卡上配合 Flash Attention 单次回复低至 **0.8~2.5 秒**。
+- **通用 OpenAI 兼容接口**：内置一键预设，支持通义千问 `qwen-vl-plus`、智谱 `glm-4v-flash`、豆包视觉、Google `gemini-2.5-flash`、OpenAI `gpt-4o-mini`；并支持「视觉模型读屏 + DeepSeek 等纯文本模型回复」双模型分离。
+- **三层对话能力**：零延迟关键词规则 -> 离线中文知识库检索（CJK RAG） -> 多轮 SQLite 持久记忆 + 分联系人/分群专属人设。
+
+### 3. 个人号全方位安全护栏
+- **默认演练模式（只看不发）**：首次运行仅看屏和生成回复草稿，确认 100% 准确后再手动开启自动发送。
+- **默认白名单生效**：支持智能匹配群聊人数后缀（如白名单填 `好友群` 自动匹配 `好友群 (5)`）及通配符 `*关键词*`。
+- **键鼠礼让与紧急熔断**：通过 Win32 `GetLastInputInfo` 检测你在操作电脑时自动礼让不抢鼠标；**任何时候将鼠标移至屏幕左上角 `(0, 0)`** 或点击红色「紧急停止」按钮立即中止一切操作。
+- **更多实用功能**：防自言自语回声过滤、人工接管自动暂停、频率上限、夜间免打扰、敏感词拦截、定时主动发送、群聊主动暖场与自定义人设。
+
+### 4. 可视化本地 Web 控制台（零外部 CDN，离线秒开）
+- 浏览器访问 `http://127.0.0.1:8765` 实时预览微信画面，**鼠标直接拖拽/点击校准 5 个识别区域**（会话列表 / 标题栏 / 消息区 / 输入框 / 搜索框），以相对比例保存，窗口移动缩放依然精准。
+- 内置 **仿真微信测试台（Simulator）**：无需打开真实微信即可零风险测试未读红点检测、规则、知识库 RAG 与全流程自动回复。
+
+---
+
+## 目录结构
+
+```text
+wechat-auto-chat/
+├── app/
+│   ├── main.py                 # Starlette + Uvicorn 服务、REST API 与 SSE 实时推送
+│   ├── config.py               # 配置模型、服务商预设、极速档位与 ROI 预设
+│   ├── database.py             # SQLite 持久化（消息记忆、人设、规则、知识库、定时任务、日志）
+│   ├── screen/
+│   │   ├── win32_capture.py    # DPI 感知微信窗口定位、Win32 BitBlt 极速截屏、防截屏属性检测
+│   │   ├── visual_detector.py  # NumPy 像素变化检测、未读红点定位、头像/绿气泡归属校验、预览叠框
+│   │   ├── win32_input.py      # Win32 SendInput 点击、Unicode 剪贴板粘贴发送、空闲礼让与左上角熔断
+│   │   ├── uia_driver.py       # Windows 原生 UI Automation 无障碍直读驱动（可选模式）
+│   │   └── mock_screen.py      # 内置仿真微信截屏渲染器（零风险测试）
+│   ├── ai/
+│   │   ├── llm_client.py       # 通用 OpenAI 兼容多模态/文本异步长连接客户端（本地直连绕过代理）
+│   │   ├── vision_parser.py    # 微信截图结构化解析 + 单次视觉直出回复 + 像素级左右纠偏
+│   │   ├── knowledge.py        # 离线中文 CJK 双字元 + BM25 本地知识库检索
+│   │   └── chat_engine.py      # 规则 -> RAG -> 多轮记忆 -> 人设 -> 大模型回复编排与气泡拆分
+│   ├── engine/
+│   │   ├── safety.py           # 黑白名单、回声去重、限流、免打扰、敏感词、人工接管暂停
+│   │   ├── runner.py           # 实时监控主循环（含动图防抖上限、主动暖场与 UIA 模式）
+│   │   └── scheduler.py        # 每日定时主动消息调度器
+│   └── static/                 # 零依赖中文单页 Web 控制台 (index.html / style.css / app.js)
+├── scripts/
+│   ├── check_screen_env.py     # 本机微信版本、DPI 与 BitBlt 截屏速度诊断工具
+│   └── inspect_uia_tree.py     # Windows UIA 控件树诊断工具
+├── tests/
+│   └── test_all.py             # 端到端自动化测试套件
+├── requirements.txt
+├── start.bat                   # Windows 一键启动脚本
+└── LICENSE                     # MIT License
+```
+
+---
+
+## 快速开始（Windows）
+
+### 1. 安装依赖（Python 3.10+）
+```powershell
+pip install -r requirements.txt
+```
+
+### 2. 启动控制台
+双击根目录的 `start.bat`，或手动运行：
+```powershell
+python -m app.main
+```
+浏览器访问：`http://127.0.0.1:8765`
+
+### 3. 配置模型（二选一）
+- **方案 A：本地免费 GPU 视觉模型（推荐，有 NVIDIA 独显）**
+  1. 安装 [Ollama](https://ollama.com) 并拉取 `ollama pull qwen2.5vl:7b`；
+  2. 在控制台 **「🧠 视觉/对话模型与规则」** 选择 **「本地 Ollama 视觉模型」**（API Key 留空），点「测试视觉连通性」并保存。
+- **方案 B：云端视觉 API**
+  - 选择 **智谱 `glm-4v-flash`** / **通义千问 `qwen-vl-plus`** / **Gemini `gemini-2.5-flash`** / **OpenAI `gpt-4o-mini`** 或任意 OpenAI 兼容接口，填入 API Key（仅保存在本地 `data/config.json`，已在 `.gitignore` 中排除），测试连通后保存。
+
+### 4. 校准与开启
+1. 登录电脑版微信并保持主窗口打开（不要最小化或被其他窗口完全遮挡）。
+2. 在 **「📺 实时看屏与校准」** 确认识别框与你的微信界面对齐（如有偏移，点击按钮在预览图上直接拖拽校准即可）。
+3. 先在 `文件传输助手` 点击 **「立即读取并 AI 试回复」** 验证识别与回复效果。
+4. 在 **「👥 联系人与人设」** 将允许回复的好友备注/群名加入白名单，取消顶部 **「演练模式」** 并点击 **「开启自动托管」** 即可运行。
+
+> **关于微信 PC 4.2 防截屏保护提示**：部分新版微信 4.2 窗口可能启用 Windows `WDA_EXCLUDEFROMCAPTURE` 属性导致常规截屏变透明。本工具已内置自动检测并提示；可在控制台切换使用官方微信 3.9.x、Windows 原生 UIA 无障碍模式，或通过安卓 `scrcpy` 投屏 + 自定义屏幕区域模式使用。
+
+---
+
+## 运行测试与诊断
+
+```powershell
+# 运行全套自动化测试
+python tests/test_all.py
+
+# 诊断本机微信窗口与 BitBlt 截屏耗时
+python scripts/check_screen_env.py
+```
+
+---
+
+## 免责声明
+
+本项目仅供个人效率辅助、AI 对话实验与学习研究使用。请严格遵守所在地区法律法规及平台使用规范，切勿用于垃圾营销、高频骚扰、灰产群控或未经他人同意的数据采集。因不当使用导致的账号受限或其他风险由使用者自行承担。
